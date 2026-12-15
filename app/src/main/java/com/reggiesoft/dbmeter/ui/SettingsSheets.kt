@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.reggiesoft.dbmeter.R
 import com.reggiesoft.dbmeter.audio.AudioInput
+import com.reggiesoft.dbmeter.model.AUTOMATIC_INPUT_KEY
 import com.reggiesoft.dbmeter.model.MeterSettings
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -85,7 +86,7 @@ fun MicrophoneSheet(
                 LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
                     items(inputs, key = AudioInput::key) { input ->
                         val selected = input.key == previewKey
-                        val inputName = if (input.key.isAutomaticInput()) {
+                        val inputName = if (input.key == AUTOMATIC_INPUT_KEY) {
                             stringResource(R.string.settings_automatic)
                         } else {
                             input.label
@@ -352,4 +353,3 @@ fun AboutSheet(onDismiss: () -> Unit) {
     }
 }
 
-private fun String.isAutomaticInput() = this == "auto"

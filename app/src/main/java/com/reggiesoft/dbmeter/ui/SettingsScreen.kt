@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reggiesoft.dbmeter.R
+import com.reggiesoft.dbmeter.model.AUTOMATIC_INPUT_KEY
 import com.reggiesoft.dbmeter.model.MeterSettings
 
 @Composable
@@ -63,7 +64,7 @@ fun SettingsScreen(
                 SettingsChoiceRow(
                     icon = { Icon(Icons.Outlined.Mic, contentDescription = null) },
                     label = stringResource(R.string.settings_microphone),
-                    value = if (settings.inputKey.isAutomaticInput()) {
+                    value = if (settings.inputKey == AUTOMATIC_INPUT_KEY) {
                         stringResource(R.string.settings_automatic)
                     } else {
                         inputLabel
@@ -222,4 +223,3 @@ private fun SettingsSectionLabel(text: String) {
     )
 }
 
-private fun String.isAutomaticInput() = this == "auto"

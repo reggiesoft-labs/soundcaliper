@@ -5,15 +5,18 @@ import androidx.core.content.edit
 import com.reggiesoft.dbmeter.audio.CalibrationProfile
 import com.reggiesoft.dbmeter.audio.ResponseSpeed
 import com.reggiesoft.dbmeter.audio.parseCalibrationFile
+import com.reggiesoft.dbmeter.model.AUTOMATIC_INPUT_KEY
+import com.reggiesoft.dbmeter.model.DEFAULT_OFFSET_DB
 import com.reggiesoft.dbmeter.model.MeterSettings
 import java.io.File
+import java.security.MessageDigest
 
 class SettingsStore(application: Application) {
     private val preferences = application.getSharedPreferences("meter", Application.MODE_PRIVATE)
     private val filesDir = application.filesDir
 
     fun load(): MeterSettings {
-        val input = preferences.getString("input", "auto").orEmpty()
+        val input = preferences.getString("input", AUTOMATIC_INPUT_KEY).orEmpty()
         return forInput(input).copy(
             speed = if (preferences.getBoolean("slow", false)) {
                 ResponseSpeed.SLOW
@@ -40,10 +43,16 @@ class SettingsStore(application: Application) {
         } else {
             emptyList()
         }
+        val levelKey = "levelCalibrated.$key"
+        val levelCalibrated = if (preferences.contains(levelKey)) {
+            preferences.getBoolean(levelKey, false)
+        } else {
+            preferences.getBoolean("calibrated.$key", false)
+        }
         return MeterSettings(
             inputKey = key,
-            offsetDb = preferences.getFloat("offset.$key", 110f).toDouble(),
-            calibrated = preferences.getBoolean("calibrated.$key", false),
+            offsetDb = preferences.getFloat("offset.$key", DEFAULT_OFFSET_DB.toFloat()).toDouble(),
+            levelCalibrated = levelCalibrated,
             calibrationFileName = fileName.orEmpty(),
             calibrationPoints = points
         )
@@ -55,7 +64,8 @@ class SettingsStore(application: Application) {
             putBoolean("slow", settings.speed == ResponseSpeed.SLOW)
             putBoolean("awake", settings.keepAwake)
             putFloat("offset.${settings.inputKey}", settings.offsetDb.toFloat())
-            putBoolean("calibrated.${settings.inputKey}", settings.calibrated)
+            putBoolean("levelCalibrated.${settings.inputKey}", settings.levelCalibrated)
+            remove("calibrated.${settings.inputKey}")
         }
     }
 
@@ -69,14 +79,27 @@ class SettingsStore(application: Application) {
     }
 
     fun removeCalibrationFile(key: String) {
-        val file = calFile(key)
-        if (file.exists()) {
-            file.delete()
-        }
+        calFile(key).delete()
+        legacyCalFile(key).delete()
         preferences.edit {
             remove("calFile.$key")
         }
     }
 
-    private fun calFile(key: String): File = File(filesDir, "cal_${key.hashCode().toUInt()}.txt")
+    private fun calFile(key: String): File {
+        val current = File(filesDir, "cal_${key.sha256Hex()}.txt")
+        if (!current.exists()) {
+            val legacy = legacyCalFile(key)
+            if (legacy.exists()) {
+                legacy.renameTo(current)
+            }
+        }
+        return current
+    }
+
+    private fun legacyCalFile(key: String): File = File(filesDir, "cal_${key.hashCode().toUInt()}.txt")
+
+    private fun String.sha256Hex(): String =
+        MessageDigest.getInstance("SHA-256").digest(toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 }

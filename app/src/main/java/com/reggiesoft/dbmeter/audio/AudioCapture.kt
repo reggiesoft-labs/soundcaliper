@@ -7,6 +7,8 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import com.reggiesoft.dbmeter.model.AUTOMATIC_INPUT_KEY
+import com.reggiesoft.dbmeter.model.DEFAULT_OFFSET_DB
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -16,6 +18,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import android.os.SystemClock
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -24,9 +27,9 @@ data class AudioInput(val key: String, val label: String)
 
 data class ProcessingConfig(
     val speed: ResponseSpeed = ResponseSpeed.FAST,
-    val offsetDb: Double = 110.0,
+    val offsetDb: Double = DEFAULT_OFFSET_DB,
     val calibrationPoints: List<CalibrationPoint> = emptyList(),
-    val resetVersion: Int = 0
+    val resetEpoch: Int = 0
 )
 
 sealed interface CaptureEvent {
@@ -37,7 +40,7 @@ sealed interface CaptureEvent {
 class AudioCapture(application: Application) {
     private val audioManager = application.getSystemService(AudioManager::class.java)
     private val processor = SignalProcessor(sampleRate = SAMPLE_RATE, frameSize = FRAME_SIZE)
-    private var lastResetVersion = -1
+    private var appliedResetEpoch = -1
 
     fun inputs(): Flow<List<AudioInput>> = callbackFlow {
         val callback = object : AudioDeviceCallback() {
@@ -57,7 +60,7 @@ class AudioCapture(application: Application) {
         }
     }
 
-    fun capture(inputKey: String, config: () -> ProcessingConfig): Flow<CaptureEvent> = flow {
+    fun capture(inputKey: String, config: StateFlow<ProcessingConfig>): Flow<CaptureEvent> = flow {
         val selectedInput = if (inputKey == AUTOMATIC_INPUT_KEY) {
             null
         } else {
@@ -107,6 +110,12 @@ class AudioCapture(application: Application) {
             if (selectedInput != null && selectedInput.id != routedDevice.id) {
                 throw IOException("The requested microphone route is not active")
             }
+            val initialConfig = config.value
+            if (initialConfig.resetEpoch != appliedResetEpoch) {
+                processor.reset()
+                appliedResetEpoch = initialConfig.resetEpoch
+            }
+            processor.setCalibration(initialConfig.calibrationPoints)
             emit(CaptureEvent.Route(key = actualInput.key, label = actualInput.label, unprocessed = unprocessed))
 
             val samples = ShortArray(FRAME_SIZE)
@@ -136,11 +145,11 @@ class AudioCapture(application: Application) {
                     if (recorder.routedDevice?.id != routedDevice.id) {
                         throw IOException("The active microphone changed. Select an input and retry")
                     }
-                    val settings = config()
-                    if (settings.resetVersion != lastResetVersion) {
+                    val settings = config.value
+                    if (settings.resetEpoch != appliedResetEpoch) {
                         processor.reset()
                         processor.setCalibration(settings.calibrationPoints)
-                        lastResetVersion = settings.resetVersion
+                        appliedResetEpoch = settings.resetEpoch
                     }
                     val measurement = processor.process(
                         samples = samples,
@@ -209,7 +218,6 @@ private fun AudioDeviceInfo.toAudioInput(): AudioInput {
 private const val SAMPLE_RATE = 48_000
 private const val FRAME_SIZE = 2_048
 private const val BYTES_PER_SAMPLE = 2
-private const val AUTOMATIC_INPUT_KEY = "auto"
 private val AUTOMATIC_INPUT = AudioInput(AUTOMATIC_INPUT_KEY, "Automatic")
 
 private suspend fun AudioRecord.awaitRoute(preferred: AudioDeviceInfo?): AudioDeviceInfo {

@@ -77,10 +77,10 @@ fun MeterApp(
                     action = stringResource(R.string.enable_microphone),
                     onAction = onEnable
                 )
-            } else if (state.error.isNotEmpty()) {
+            } else if (state.failure.isNotEmpty()) {
                 CaptureNotice(
                     title = stringResource(R.string.capture_error),
-                    body = state.error,
+                    body = state.failure,
                     action = stringResource(R.string.retry),
                     onAction = onRetry
                 )
@@ -211,7 +211,7 @@ private fun Transport(state: MeterState, onPause: () -> Unit, onReset: () -> Uni
                     }
                 }
             }
-            FilledIconButton(onClick = onPause, enabled = state.permissionGranted && state.error.isEmpty(), modifier = Modifier.testTag("transport-pause"), shape = RoundedCornerShape(12.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFF20272B), contentColor = TEAL)) {
+            FilledIconButton(onClick = onPause, enabled = state.permissionGranted && state.failure.isEmpty(), modifier = Modifier.testTag("transport-pause"), shape = RoundedCornerShape(12.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFF20272B), contentColor = TEAL)) {
                 val icon = if (state.paused) { Icons.Outlined.PlayArrow } else { Icons.Outlined.Pause }
                 val description = if (state.paused) { R.string.resume } else { R.string.pause }
                 Icon(icon, contentDescription = stringResource(description))
