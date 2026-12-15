@@ -153,7 +153,6 @@ class AudioCapture(application: Application) {
                     }
                     val measurement = processor.process(
                         samples = samples,
-                        count = FRAME_SIZE,
                         speed = settings.speed,
                         offsetDb = settings.offsetDb
                     )

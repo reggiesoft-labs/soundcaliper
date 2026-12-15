@@ -13,8 +13,8 @@ class SignalProcessorTest {
 
     @Test
     fun amplitudeDoublingRaisesLevelBySixDecibels() {
-        val quiet = SignalProcessor(sampleRate, frameSize).process(tone(1000.0, 0.2), frameSize, ResponseSpeed.FAST, 110.0)
-        val loud = SignalProcessor(sampleRate, frameSize).process(tone(1000.0, 0.4), frameSize, ResponseSpeed.FAST, 110.0)
+        val quiet = SignalProcessor(sampleRate, frameSize).process(tone(1000.0, 0.2), ResponseSpeed.FAST, 110.0)
+        val loud = SignalProcessor(sampleRate, frameSize).process(tone(1000.0, 0.4), ResponseSpeed.FAST, 110.0)
 
         assertEquals(6.02, loud.aDb - quiet.aDb, 0.08)
         assertEquals(6.02, loud.cDb - quiet.cDb, 0.08)
@@ -24,9 +24,9 @@ class SignalProcessorTest {
     fun aAndCWeightingAreApproximatelyUnityAtOneKilohertz() {
         val processor = SignalProcessor(sampleRate, frameSize)
         val samples = tone(1000.0, 0.5)
-        var result = processor.process(samples, frameSize, ResponseSpeed.FAST, 110.0)
+        var result = processor.process(samples, ResponseSpeed.FAST, 110.0)
         repeat(12) {
-            result = processor.process(samples, frameSize, ResponseSpeed.FAST, 110.0)
+            result = processor.process(samples, ResponseSpeed.FAST, 110.0)
         }
 
         assertEquals(result.aDb, result.cDb, 0.15)
@@ -35,14 +35,14 @@ class SignalProcessorTest {
 
     @Test
     fun lowFrequencyAWeightingAttenuatesMoreThanCWeighting() {
-        val result = SignalProcessor(sampleRate, frameSize).process(tone(100.0, 0.5), frameSize, ResponseSpeed.FAST, 110.0)
+        val result = SignalProcessor(sampleRate, frameSize).process(tone(100.0, 0.5), ResponseSpeed.FAST, 110.0)
 
         assertTrue(result.cDb - result.aDb > 15.0)
     }
 
     @Test
     fun silenceReturnsFiniteFloorLevels() {
-        val result = SignalProcessor(sampleRate, frameSize).process(ShortArray(frameSize), frameSize, ResponseSpeed.FAST, 110.0)
+        val result = SignalProcessor(sampleRate, frameSize).process(ShortArray(frameSize), ResponseSpeed.FAST, 110.0)
 
         assertEquals(-10.0, result.aDb, 0.001)
         assertEquals(-10.0, result.cDb, 0.001)
@@ -52,7 +52,7 @@ class SignalProcessorTest {
 
     @Test
     fun flatSignalAndItsSpectrumStayFinite() {
-        val result = SignalProcessor(sampleRate, frameSize).process(ShortArray(frameSize) { 12000 }, frameSize, ResponseSpeed.FAST, 0.0)
+        val result = SignalProcessor(sampleRate, frameSize).process(ShortArray(frameSize) { 12000 }, ResponseSpeed.FAST, 0.0)
 
         assertEquals(-120.0, result.aDb, 0.001)
         assertEquals(-120.0, result.cDb, 0.001)
@@ -75,7 +75,7 @@ class SignalProcessorTest {
     fun nearFloorImpulseProducesFiniteSpectrumPeak() {
         val impulse = ShortArray(frameSize)
         impulse[frameSize / 2] = 1
-        val result = SignalProcessor(sampleRate, frameSize).process(impulse, frameSize, ResponseSpeed.FAST, 110.0)
+        val result = SignalProcessor(sampleRate, frameSize).process(impulse, ResponseSpeed.FAST, 110.0)
 
         assertTrue(result.aDb.isFinite())
         assertTrue(result.cDb.isFinite())
@@ -93,14 +93,14 @@ class SignalProcessorTest {
     fun resetClearsPeakAndCumulativeAverage() {
         val processor = SignalProcessor(sampleRate, frameSize)
         val loud = tone(1000.0, 0.7)
-        val first = processor.process(loud, frameSize, ResponseSpeed.FAST, 110.0)
+        val first = processor.process(loud, ResponseSpeed.FAST, 110.0)
         val silence = ShortArray(frameSize)
-        val afterSilence = processor.process(silence, frameSize, ResponseSpeed.FAST, 110.0)
+        val afterSilence = processor.process(silence, ResponseSpeed.FAST, 110.0)
         assertEquals(first.aDb, first.aPeak, 0.001)
         assertEquals(first.aPeak, afterSilence.aPeak, 0.001)
 
         processor.reset()
-        val reset = processor.process(silence, frameSize, ResponseSpeed.FAST, 110.0)
+        val reset = processor.process(silence, ResponseSpeed.FAST, 110.0)
 
         assertTrue(first.aPeak > reset.aPeak)
         assertEquals(-10.0, reset.aAverage, 0.001)
@@ -109,7 +109,7 @@ class SignalProcessorTest {
 
     @Test
     fun fftFindsToneFrequency() {
-        val result = SignalProcessor(sampleRate, frameSize).process(tone(1500.0, 0.5), frameSize, ResponseSpeed.FAST, 110.0)
+        val result = SignalProcessor(sampleRate, frameSize).process(tone(1500.0, 0.5), ResponseSpeed.FAST, 110.0)
 
         assertEquals(1500.0, result.peakFrequency, 30.0)
         assertTrue(result.spectrum.isNotEmpty())
@@ -122,8 +122,8 @@ class SignalProcessorTest {
         val processor = SignalProcessor(sampleRate, frameSize)
         val loud = tone(1500.0, 0.6)
         val quiet = tone(1500.0, 0.1)
-        val first = processor.process(loud, frameSize, ResponseSpeed.FAST, 110.0)
-        val lower = processor.process(quiet, frameSize, ResponseSpeed.FAST, 110.0)
+        val first = processor.process(loud, ResponseSpeed.FAST, 110.0)
+        val lower = processor.process(quiet, ResponseSpeed.FAST, 110.0)
 
         assertEquals(first.spectrum.size, lower.spectrum.size)
         for (index in lower.spectrum.indices) {
@@ -131,13 +131,13 @@ class SignalProcessorTest {
             assertTrue(lower.spectrumHold[index].db >= first.spectrumHold[index].db)
         }
 
-        val silence = processor.process(ShortArray(frameSize), frameSize, ResponseSpeed.FAST, 110.0)
+        val silence = processor.process(ShortArray(frameSize), ResponseSpeed.FAST, 110.0)
         for (index in silence.spectrum.indices) {
             assertEquals(lower.spectrumHold[index].db, silence.spectrumHold[index].db, 0.001)
         }
 
         processor.reset()
-        val reset = processor.process(quiet, frameSize, ResponseSpeed.FAST, 110.0)
+        val reset = processor.process(quiet, ResponseSpeed.FAST, 110.0)
         for (index in reset.spectrum.indices) {
             assertEquals(reset.spectrum[index].db, reset.spectrumHold[index].db, 0.001)
         }
@@ -145,7 +145,7 @@ class SignalProcessorTest {
 
     @Test
     fun spectrumBandsPreserveOneSidedSinePowerWithoutDuplicatingBins() {
-        val result = SignalProcessor(sampleRate, frameSize).process(tone(1500.0, 0.5), frameSize, ResponseSpeed.FAST, 0.0)
+        val result = SignalProcessor(sampleRate, frameSize).process(tone(1500.0, 0.5), ResponseSpeed.FAST, 0.0)
         val spectrumPower = result.spectrum.sumOf { Math.pow(10.0, it.db / 10.0) }
 
         assertEquals(0.5 * 0.5 / 2.0, spectrumPower, 0.005)
@@ -156,8 +156,8 @@ class SignalProcessorTest {
         val fast = SignalProcessor(sampleRate, frameSize)
         val slow = SignalProcessor(sampleRate, frameSize)
         val signal = tone(1000.0, 0.5)
-        val fastResult = fast.process(signal, frameSize, ResponseSpeed.FAST, 110.0)
-        val slowResult = slow.process(signal, frameSize, ResponseSpeed.SLOW, 110.0)
+        val fastResult = fast.process(signal, ResponseSpeed.FAST, 110.0)
+        val slowResult = slow.process(signal, ResponseSpeed.SLOW, 110.0)
 
         assertTrue(fastResult.aDb > slowResult.aDb)
     }
@@ -168,11 +168,11 @@ class SignalProcessorTest {
         val calProcessor = SignalProcessor(sampleRate, frameSize)
         calProcessor.setCalibration(listOf(CalibrationPoint(1000.0, 3.0)))
         val tone = tone(1000.0, 0.4)
-        var rawResult = rawProcessor.process(tone, frameSize, ResponseSpeed.FAST, 110.0)
-        var calResult = calProcessor.process(tone, frameSize, ResponseSpeed.FAST, 110.0)
+        var rawResult = rawProcessor.process(tone, ResponseSpeed.FAST, 110.0)
+        var calResult = calProcessor.process(tone, ResponseSpeed.FAST, 110.0)
         repeat(12) {
-            rawResult = rawProcessor.process(tone, frameSize, ResponseSpeed.FAST, 110.0)
-            calResult = calProcessor.process(tone, frameSize, ResponseSpeed.FAST, 110.0)
+            rawResult = rawProcessor.process(tone, ResponseSpeed.FAST, 110.0)
+            calResult = calProcessor.process(tone, ResponseSpeed.FAST, 110.0)
         }
 
         assertEquals(3.0, rawResult.aDb - calResult.aDb, 0.1)
@@ -183,23 +183,33 @@ class SignalProcessorTest {
     fun emptyCalibrationRestoresDefaultResponse() {
         val processor = SignalProcessor(sampleRate, frameSize)
         val tone = tone(1000.0, 0.3)
-        var uncalibrated = processor.process(tone, frameSize, ResponseSpeed.FAST, 110.0)
+        var uncalibrated = processor.process(tone, ResponseSpeed.FAST, 110.0)
         repeat(12) {
-            uncalibrated = processor.process(tone, frameSize, ResponseSpeed.FAST, 110.0)
+            uncalibrated = processor.process(tone, ResponseSpeed.FAST, 110.0)
         }
 
         processor.setCalibration(listOf(CalibrationPoint(1000.0, 6.0)))
         repeat(12) {
-            processor.process(tone, frameSize, ResponseSpeed.FAST, 110.0)
+            processor.process(tone, ResponseSpeed.FAST, 110.0)
         }
 
         processor.setCalibration(emptyList())
-        var restored = processor.process(tone, frameSize, ResponseSpeed.FAST, 110.0)
+        var restored = processor.process(tone, ResponseSpeed.FAST, 110.0)
         repeat(12) {
-            restored = processor.process(tone, frameSize, ResponseSpeed.FAST, 110.0)
+            restored = processor.process(tone, ResponseSpeed.FAST, 110.0)
         }
 
         assertEquals(uncalibrated.aDb, restored.aDb, 0.05)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsNonPowerOfTwoFrameSize() {
+        SignalProcessor(sampleRate, 1000)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsFrameWithWrongSampleCount() {
+        SignalProcessor(sampleRate, frameSize).process(ShortArray(10), ResponseSpeed.FAST, 110.0)
     }
 
     private fun tone(frequency: Double, amplitude: Double): ShortArray {
@@ -210,9 +220,9 @@ class SignalProcessorTest {
 
     private fun settledMeasurement(samples: ShortArray): Measurement {
         val processor = SignalProcessor(sampleRate, frameSize)
-        var measurement = processor.process(samples, frameSize, ResponseSpeed.FAST, 110.0)
+        var measurement = processor.process(samples, ResponseSpeed.FAST, 110.0)
         repeat(12) {
-            measurement = processor.process(samples, frameSize, ResponseSpeed.FAST, 110.0)
+            measurement = processor.process(samples, ResponseSpeed.FAST, 110.0)
         }
         return measurement
     }

@@ -1,6 +1,11 @@
 package com.reggiesoft.dbmeter.audio
 
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 private const val SPECTRUM_BINS = 64
 private const val FLOOR_DB = -120.0
@@ -32,151 +37,70 @@ class SignalProcessor(
     val sampleRate: Int = 48000,
     val frameSize: Int = 2048
 ) {
-    private val real = DoubleArray(frameSize)
-    private val imaginary = DoubleArray(frameSize)
-    private val window = DoubleArray(frameSize)
-    private val binPower = DoubleArray(frameSize / 2 + 1)
-    private val aPowerWeight = DoubleArray(frameSize / 2 + 1)
-    private val cPowerWeight = DoubleArray(frameSize / 2 + 1)
-    private val calPowerWeight = DoubleArray(frameSize / 2 + 1) { 1.0 }
-    private val twiddleReal = DoubleArray(frameSize / 2)
-    private val twiddleImaginary = DoubleArray(frameSize / 2)
-    private val spectrumBin = IntArray(frameSize / 2 + 1) { -1 }
-    private val spectrumCenters = DoubleArray(SPECTRUM_BINS)
-    private val spectrumPower = DoubleArray(SPECTRUM_BINS)
-    private val spectrumHoldPower = DoubleArray(SPECTRUM_BINS)
-    private val spectrumBands: IntArray
-    private val windowPower: Double
-    private var smoothedAPower = 0.0
-    private var smoothedCPower = 0.0
-    private var totalAPower = 0.0
-    private var totalCPower = 0.0
-    private var totalSamples = 0L
-    private var peakA = FLOOR_POWER
-    private var peakC = FLOOR_POWER
-
     init {
-        val spectrumBinCount = IntArray(SPECTRUM_BINS)
-        val spectrumMaximumFrequencies = DoubleArray(SPECTRUM_BINS)
-        for (index in 0 until frameSize) {
-            window[index] = 0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * index / (frameSize - 1))
-        }
-        windowPower = window.sumOf { it * it }
-        for (bin in binPower.indices) {
-            val frequency = bin.toDouble() * sampleRate / frameSize
-            aPowerWeight[bin] = dbToPower(aWeighting(frequency))
-            cPowerWeight[bin] = dbToPower(cWeighting(frequency))
-            if (frequency in 20.0..20000.0) {
-                val band = (ln(frequency / 20.0) / ln(1000.0) * SPECTRUM_BINS)
-                    .toInt()
-                    .coerceAtMost(SPECTRUM_BINS - 1)
-                spectrumBin[bin] = band
-                spectrumBinCount[band]++
-                if (spectrumBinCount[band] == 1) {
-                    spectrumCenters[band] = frequency
-                }
-                spectrumMaximumFrequencies[band] = frequency
-            }
-        }
-        for (band in 0 until SPECTRUM_BINS) {
-            if (spectrumBinCount[band] > 0) {
-                spectrumCenters[band] = kotlin.math.sqrt(spectrumCenters[band] * spectrumMaximumFrequencies[band])
-            }
-        }
-        spectrumBands = (0 until SPECTRUM_BINS).filter { spectrumBinCount[it] > 0 }.toIntArray()
-        for (index in twiddleReal.indices) {
-            val angle = -2.0 * Math.PI * index / frameSize
-            twiddleReal[index] = kotlin.math.cos(angle)
-            twiddleImaginary[index] = kotlin.math.sin(angle)
-        }
+        require(sampleRate > 0) { "sampleRate must be positive" }
+        require(frameSize > 0 && (frameSize and (frameSize - 1)) == 0) { "frameSize must be a power of two" }
     }
 
-    fun process(samples: ShortArray, count: Int, speed: ResponseSpeed, offsetDb: Double): Measurement {
+    private val frameSpectrum = FrameSpectrum(frameSize)
+    private val weights = FrequencyWeights(sampleRate, frameSize)
+    private val spectrumBands = SpectrumBands(sampleRate, frameSize)
+    private val levelTotals = LevelTotals()
+    private val binPower = DoubleArray(frameSize / 2 + 1)
+
+    fun process(samples: ShortArray, speed: ResponseSpeed, offsetDb: Double): Measurement {
+        require(samples.size == frameSize) { "samples must contain exactly frameSize samples" }
+
         var clipping = false
         var mean = 0.0
-        for (index in 0 until count) {
-            val sample = samples[index].toInt()
-            if (kotlin.math.abs(sample) >= 32760) {
+        for (sample in samples) {
+            val value = sample.toInt()
+            if (kotlin.math.abs(value) >= 32760) {
                 clipping = true
             }
-            mean += sample / 32768.0
+            mean += value / 32768.0
         }
-        mean /= count
-        for (index in 0 until count) {
-            real[index] = (samples[index] / 32768.0 - mean) * window[index]
-            imaginary[index] = 0.0
-        }
+        mean /= samples.size
+        frameSpectrum.analyze(samples, mean)
 
-        transform()
-
+        spectrumBands.beginFrame()
         var aPower = 0.0
         var cPower = 0.0
         var strongestPower = 0.0
         var strongestBin = 0
-        spectrumPower.fill(0.0)
         for (bin in binPower.indices) {
-            val magnitude = real[bin] * real[bin] + imaginary[bin] * imaginary[bin]
-            val oneSidedPower = magnitude / (frameSize * windowPower) * (if (bin == 0 || bin == frameSize / 2) { 1.0 } else { 2.0 }) * calPowerWeight[bin]
+            val oneSidedPower = frameSpectrum.powerAt(bin) / (frameSize * frameSpectrum.windowPower) *
+                (if (bin == 0 || bin == frameSize / 2) { 1.0 } else { 2.0 }) *
+                weights.calibrationPowerWeight[bin]
             binPower[bin] = oneSidedPower
-            aPower += oneSidedPower * aPowerWeight[bin]
-            cPower += oneSidedPower * cPowerWeight[bin]
-            val band = spectrumBin[bin]
-            if (band >= 0) {
-                spectrumPower[band] += oneSidedPower
-            }
+            aPower += oneSidedPower * weights.aPowerWeight[bin]
+            cPower += oneSidedPower * weights.cPowerWeight[bin]
+            spectrumBands.addToBand(bin, oneSidedPower)
             if (oneSidedPower > strongestPower) {
                 strongestPower = oneSidedPower
                 strongestBin = bin
             }
         }
 
-        val elapsedSeconds = count.toDouble() / sampleRate
-        val timeConstant = when (speed) {
-            ResponseSpeed.FAST -> 0.125
-            ResponseSpeed.SLOW -> 1.0
-        }
-        val smoothing = 1.0 - kotlin.math.exp(-elapsedSeconds / timeConstant)
-        smoothedAPower += (aPower - smoothedAPower) * smoothing
-        smoothedCPower += (cPower - smoothedCPower) * smoothing
-        totalAPower += aPower * count
-        totalCPower += cPower * count
-        totalSamples += count
-        peakA = maxOf(peakA, smoothedAPower)
-        peakC = maxOf(peakC, smoothedCPower)
-
-        val spectrum = ArrayList<SpectrumPoint>(spectrumBands.size)
-        val spectrumHold = ArrayList<SpectrumPoint>(spectrumBands.size)
-        for (index in spectrumBands) {
-            spectrumHoldPower[index] = maxOf(spectrumHoldPower[index], spectrumPower[index])
-            val frequency = spectrumCenters[index]
-            spectrum.add(SpectrumPoint(frequency, level(spectrumPower[index], offsetDb)))
-            spectrumHold.add(SpectrumPoint(frequency, level(spectrumHoldPower[index], offsetDb)))
-        }
-
-        val interpolatedBin = if (strongestBin in 1 until binPower.lastIndex) {
-            val left = peakLog(binPower[strongestBin - 1])
-            val middle = peakLog(binPower[strongestBin])
-            val right = peakLog(binPower[strongestBin + 1])
-            val curvature = left - 2.0 * middle + right
-            if (curvature < 0.0) {
-                strongestBin + 0.5 * (left - right) / curvature
-            } else {
-                strongestBin.toDouble()
-            }
-        } else {
-            strongestBin.toDouble()
-        }
-        val peakFrequency = interpolatedBin * sampleRate / frameSize
+        levelTotals.addFrame(
+            aPower = aPower,
+            cPower = cPower,
+            speed = speed,
+            elapsedSeconds = frameSize.toDouble() / sampleRate,
+            sampleCount = frameSize
+        )
+        val bandLevels = spectrumBands.bandLevels(offsetDb)
+        val peakFrequency = interpolatedPeakBin(strongestBin) * sampleRate / frameSize
 
         return Measurement(
-            aDb = level(smoothedAPower, offsetDb),
-            cDb = level(smoothedCPower, offsetDb),
-            aPeak = level(peakA, offsetDb),
-            cPeak = level(peakC, offsetDb),
-            aAverage = level(totalAPower / totalSamples, offsetDb),
-            cAverage = level(totalCPower / totalSamples, offsetDb),
-            spectrum = spectrum,
-            spectrumHold = spectrumHold,
+            aDb = level(levelTotals.smoothedAPower, offsetDb),
+            cDb = level(levelTotals.smoothedCPower, offsetDb),
+            aPeak = level(levelTotals.peakAPower, offsetDb),
+            cPeak = level(levelTotals.peakCPower, offsetDb),
+            aAverage = level(levelTotals.averageAPower, offsetDb),
+            cAverage = level(levelTotals.averageCPower, offsetDb),
+            spectrum = bandLevels.live,
+            spectrumHold = bandLevels.held,
             peakFrequency = peakFrequency,
             spectrumPeak = level(binPower[strongestBin], offsetDb),
             clipping = clipping
@@ -184,27 +108,59 @@ class SignalProcessor(
     }
 
     fun setCalibration(points: List<CalibrationPoint>) {
-        if (points.isEmpty()) {
-            calPowerWeight.fill(1.0)
-            return
-        }
-        for (bin in calPowerWeight.indices) {
-            val frequency = bin.toDouble() * sampleRate / frameSize
-            val correctionDb = calibrationCorrectionAt(frequency, points)
-            calPowerWeight[bin] = dbToPower(-correctionDb)
-        }
+        weights.setCalibration(points)
     }
 
     fun reset() {
-        smoothedAPower = 0.0
-        smoothedCPower = 0.0
-        totalAPower = 0.0
-        totalCPower = 0.0
-        totalSamples = 0L
-        peakA = FLOOR_POWER
-        peakC = FLOOR_POWER
-        spectrumHoldPower.fill(0.0)
+        levelTotals.reset()
+        spectrumBands.resetHold()
     }
+
+    private fun interpolatedPeakBin(strongestBin: Int): Double {
+        if (strongestBin !in 1 until binPower.lastIndex) {
+            return strongestBin.toDouble()
+        }
+        val left = peakLog(binPower[strongestBin - 1])
+        val middle = peakLog(binPower[strongestBin])
+        val right = peakLog(binPower[strongestBin + 1])
+        val curvature = left - 2.0 * middle + right
+        return if (curvature < 0.0) {
+            strongestBin + 0.5 * (left - right) / curvature
+        } else {
+            strongestBin.toDouble()
+        }
+    }
+}
+
+private class FrameSpectrum(private val frameSize: Int) {
+    private val real = DoubleArray(frameSize)
+    private val imaginary = DoubleArray(frameSize)
+    private val window = DoubleArray(frameSize)
+    private val twiddleReal = DoubleArray(frameSize / 2)
+    private val twiddleImaginary = DoubleArray(frameSize / 2)
+    val windowPower: Double
+
+    init {
+        for (index in 0 until frameSize) {
+            window[index] = 0.5 - 0.5 * cos(2.0 * Math.PI * index / (frameSize - 1))
+        }
+        windowPower = window.sumOf { it * it }
+        for (index in twiddleReal.indices) {
+            val angle = -2.0 * Math.PI * index / frameSize
+            twiddleReal[index] = cos(angle)
+            twiddleImaginary[index] = sin(angle)
+        }
+    }
+
+    fun analyze(samples: ShortArray, frameMean: Double) {
+        for (index in samples.indices) {
+            real[index] = (samples[index] / 32768.0 - frameMean) * window[index]
+            imaginary[index] = 0.0
+        }
+        transform()
+    }
+
+    fun powerAt(bin: Int): Double = real[bin] * real[bin] + imaginary[bin] * imaginary[bin]
 
     private fun transform() {
         var j = 0
@@ -245,11 +201,37 @@ class SignalProcessor(
             length *= 2
         }
     }
+}
+
+private class FrequencyWeights(private val sampleRate: Int, private val frameSize: Int) {
+    val aPowerWeight = DoubleArray(frameSize / 2 + 1)
+    val cPowerWeight = DoubleArray(frameSize / 2 + 1)
+    val calibrationPowerWeight = DoubleArray(frameSize / 2 + 1) { 1.0 }
+
+    init {
+        for (bin in aPowerWeight.indices) {
+            val frequency = bin.toDouble() * sampleRate / frameSize
+            aPowerWeight[bin] = dbToPower(aWeighting(frequency))
+            cPowerWeight[bin] = dbToPower(cWeighting(frequency))
+        }
+    }
+
+    fun setCalibration(points: List<CalibrationPoint>) {
+        if (points.isEmpty()) {
+            calibrationPowerWeight.fill(1.0)
+            return
+        }
+        for (bin in calibrationPowerWeight.indices) {
+            val frequency = bin.toDouble() * sampleRate / frameSize
+            val correctionDb = calibrationCorrectionAt(frequency, points)
+            calibrationPowerWeight[bin] = dbToPower(-correctionDb)
+        }
+    }
 
     private fun aWeighting(frequency: Double): Double {
         val squared = frequency * frequency
         val numerator = 12194.0 * 12194.0 * squared * squared
-        val denominator = (squared + 20.6 * 20.6) * kotlin.math.sqrt((squared + 107.7 * 107.7) * (squared + 737.9 * 737.9)) * (squared + 12194.0 * 12194.0)
+        val denominator = (squared + 20.6 * 20.6) * sqrt((squared + 107.7 * 107.7) * (squared + 737.9 * 737.9)) * (squared + 12194.0 * 12194.0)
         return 20.0 * log10(numerator / denominator) + 2.0
     }
 
@@ -259,17 +241,131 @@ class SignalProcessor(
         val denominator = (squared + 20.6 * 20.6) * (squared + 12194.0 * 12194.0)
         return 20.0 * log10(numerator / denominator) + 0.06
     }
+}
 
-    private fun level(power: Double, offsetDb: Double): Double {
-        return maxOf(FLOOR_DB + offsetDb, 10.0 * log10(power.coerceAtLeast(FLOOR_POWER)) + offsetDb)
+private class SpectrumBands(sampleRate: Int, frameSize: Int) {
+    private val spectrumBin = IntArray(frameSize / 2 + 1) { -1 }
+    private val spectrumCenters = DoubleArray(SPECTRUM_BINS)
+    private val spectrumPower = DoubleArray(SPECTRUM_BINS)
+    private val spectrumHoldPower = DoubleArray(SPECTRUM_BINS)
+    private val spectrumBands: IntArray
+
+    init {
+        val spectrumBinCount = IntArray(SPECTRUM_BINS)
+        val lowestBinFrequency = DoubleArray(SPECTRUM_BINS)
+        val highestBinFrequency = DoubleArray(SPECTRUM_BINS)
+        for (bin in spectrumBin.indices) {
+            val frequency = bin.toDouble() * sampleRate / frameSize
+            if (frequency in 20.0..20000.0) {
+                val band = (ln(frequency / 20.0) / ln(1000.0) * SPECTRUM_BINS)
+                    .toInt()
+                    .coerceAtMost(SPECTRUM_BINS - 1)
+                spectrumBin[bin] = band
+                spectrumBinCount[band]++
+                if (spectrumBinCount[band] == 1) {
+                    lowestBinFrequency[band] = frequency
+                }
+                highestBinFrequency[band] = frequency
+            }
+        }
+        for (band in 0 until SPECTRUM_BINS) {
+            if (spectrumBinCount[band] > 0) {
+                spectrumCenters[band] = sqrt(lowestBinFrequency[band] * highestBinFrequency[band])
+            }
+        }
+        spectrumBands = (0 until SPECTRUM_BINS).filter { spectrumBinCount[it] > 0 }.toIntArray()
     }
 
-    private fun dbToPower(db: Double): Double = Math.pow(10.0, db / 10.0)
+    fun beginFrame() {
+        spectrumPower.fill(0.0)
+    }
 
-    private fun log10(value: Double): Double = kotlin.math.ln(value) / LN_TEN
+    fun addToBand(bin: Int, power: Double) {
+        val band = spectrumBin[bin]
+        if (band >= 0) {
+            spectrumPower[band] += power
+        }
+    }
 
-    private fun ln(value: Double): Double = kotlin.math.ln(value.coerceAtLeast(FLOOR_POWER))
+    fun bandLevels(offsetDb: Double): SpectrumBandLevels {
+        val spectrum = ArrayList<SpectrumPoint>(spectrumBands.size)
+        val spectrumHold = ArrayList<SpectrumPoint>(spectrumBands.size)
+        for (index in spectrumBands) {
+            spectrumHoldPower[index] = maxOf(spectrumHoldPower[index], spectrumPower[index])
+            val frequency = spectrumCenters[index]
+            spectrum.add(SpectrumPoint(frequency, level(spectrumPower[index], offsetDb)))
+            spectrumHold.add(SpectrumPoint(frequency, level(spectrumHoldPower[index], offsetDb)))
+        }
+        return SpectrumBandLevels(live = spectrum, held = spectrumHold)
+    }
 
-    private fun peakLog(power: Double): Double = kotlin.math.ln(power.coerceAtLeast(Double.MIN_VALUE))
-
+    fun resetHold() {
+        spectrumHoldPower.fill(0.0)
+    }
 }
+
+private data class SpectrumBandLevels(
+    val live: List<SpectrumPoint>,
+    val held: List<SpectrumPoint>
+)
+
+private class LevelTotals {
+    var smoothedAPower = 0.0
+        private set
+    var smoothedCPower = 0.0
+        private set
+    var peakAPower = FLOOR_POWER
+        private set
+    var peakCPower = FLOOR_POWER
+        private set
+    private var totalAPower = 0.0
+    private var totalCPower = 0.0
+    private var totalSamples = 0L
+
+    val averageAPower: Double
+        get() = totalAPower / totalSamples
+
+    val averageCPower: Double
+        get() = totalCPower / totalSamples
+
+    fun addFrame(
+        aPower: Double,
+        cPower: Double,
+        speed: ResponseSpeed,
+        elapsedSeconds: Double,
+        sampleCount: Int
+    ) {
+        val timeConstant = when (speed) {
+            ResponseSpeed.FAST -> 0.125
+            ResponseSpeed.SLOW -> 1.0
+        }
+        val smoothing = 1.0 - exp(-elapsedSeconds / timeConstant)
+        smoothedAPower += (aPower - smoothedAPower) * smoothing
+        smoothedCPower += (cPower - smoothedCPower) * smoothing
+        totalAPower += aPower * sampleCount
+        totalCPower += cPower * sampleCount
+        totalSamples += sampleCount
+        peakAPower = maxOf(peakAPower, smoothedAPower)
+        peakCPower = maxOf(peakCPower, smoothedCPower)
+    }
+
+    fun reset() {
+        smoothedAPower = 0.0
+        smoothedCPower = 0.0
+        totalAPower = 0.0
+        totalCPower = 0.0
+        totalSamples = 0L
+        peakAPower = FLOOR_POWER
+        peakCPower = FLOOR_POWER
+    }
+}
+
+private fun level(power: Double, offsetDb: Double): Double {
+    return maxOf(FLOOR_DB + offsetDb, 10.0 * log10(power.coerceAtLeast(FLOOR_POWER)) + offsetDb)
+}
+
+private fun dbToPower(db: Double): Double = 10.0.pow(db / 10.0)
+
+private fun log10(value: Double): Double = ln(value) / LN_TEN
+
+private fun peakLog(power: Double): Double = ln(power.coerceAtLeast(Double.MIN_VALUE))
